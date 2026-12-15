@@ -2,6 +2,8 @@ package sulis
 
 import (
 	"context"
+	"maps"
+	"strings"
 	"sync"
 	"time"
 )
@@ -26,6 +28,51 @@ var (
 	budgetDefault         = Budget{Burst: 10, Interval: 30 * time.Second}
 )
 
+// Budgets maps key prefixes to budgets; the longest matching prefix wins and
+// keys with no match get the fallback. It is immutable: With returns a copy.
+type Budgets struct {
+	byPrefix map[string]Budget
+	fallback Budget
+}
+
+// DefaultBudgets returns the budgets NewMemoryLimiter starts with, so other
+// Limiter implementations can enforce exactly the same limits.
+func DefaultBudgets() Budgets {
+	return Budgets{
+		byPrefix: map[string]Budget{
+			"password:":    budgetPasswordAccount,
+			"password:ip:": budgetPasswordIP,
+			"reset:":       budgetTokenAccount,
+			"reset:ip:":    budgetTokenIP,
+			"magic:":       budgetTokenAccount,
+			"magic:ip:":    budgetTokenIP,
+			"register:ip:": budgetTokenIP,
+			"totp:":        budgetPasswordAccount,
+		},
+		fallback: budgetDefault,
+	}
+}
+
+// With returns a copy of b with the budget for prefix set. b is unchanged.
+func (b Budgets) With(prefix string, bud Budget) Budgets {
+	m := make(map[string]Budget, len(b.byPrefix)+1)
+	maps.Copy(m, b.byPrefix)
+	m[prefix] = bud
+	return Budgets{byPrefix: m, fallback: b.fallback}
+}
+
+// For returns the budget for the longest prefix matching key, else the fallback.
+func (b Budgets) For(key string) Budget {
+	best := b.fallback
+	bestLen := -1
+	for prefix, bud := range b.byPrefix {
+		if len(prefix) > bestLen && strings.HasPrefix(key, prefix) {
+			best, bestLen = bud, len(prefix)
+		}
+	}
+	return best
+}
+
 // MemoryLimiter is a per-process token-bucket Limiter. It is the default, so
 // that a Sulis built with no options still resists guessing — a library whose
 // documentation has to ask for rate limiting is a library that mostly runs
@@ -44,10 +91,9 @@ type MemoryLimiter struct {
 	mu      sync.Mutex
 	buckets map[string]*bucket
 
-	budgets  map[string]Budget // by key prefix, longest match wins
-	fallback Budget
-	maxKeys  int
-	now      func() time.Time
+	budgets Budgets
+	maxKeys int
+	now     func() time.Time
 }
 
 type bucket struct {
@@ -61,7 +107,7 @@ type MemoryLimiterOption func(*MemoryLimiter)
 // WithBudget sets the budget for keys carrying the given prefix. The longest
 // matching prefix wins.
 func WithBudget(prefix string, b Budget) MemoryLimiterOption {
-	return func(l *MemoryLimiter) { l.budgets[prefix] = b }
+	return func(l *MemoryLimiter) { l.budgets = l.budgets.With(prefix, b) }
 }
 
 // WithMaxTrackedKeys bounds how many distinct keys are held in memory. A
@@ -86,19 +132,9 @@ func withClock(now func() time.Time) MemoryLimiterOption {
 func NewMemoryLimiter(opts ...MemoryLimiterOption) *MemoryLimiter {
 	l := &MemoryLimiter{
 		buckets: make(map[string]*bucket),
-		budgets: map[string]Budget{
-			"password:":    budgetPasswordAccount,
-			"password:ip:": budgetPasswordIP,
-			"reset:":       budgetTokenAccount,
-			"reset:ip:":    budgetTokenIP,
-			"magic:":       budgetTokenAccount,
-			"magic:ip:":    budgetTokenIP,
-			"register:ip:": budgetTokenIP,
-			"totp:":        budgetPasswordAccount,
-		},
-		fallback: budgetDefault,
-		maxKeys:  100_000,
-		now:      time.Now,
+		budgets: DefaultBudgets(),
+		maxKeys: 100_000,
+		now:     time.Now,
 	}
 	for _, opt := range opts {
 		opt(l)
@@ -109,7 +145,7 @@ func NewMemoryLimiter(opts ...MemoryLimiterOption) *MemoryLimiter {
 // Allow consumes one token for key, returning ErrRateLimited when the key's
 // bucket is empty.
 func (l *MemoryLimiter) Allow(_ context.Context, key string) error {
-	b := l.budgetFor(key)
+	b := l.budgets.For(key)
 	if b.Burst <= 0 || b.Interval <= 0 {
 		return nil
 	}
@@ -139,18 +175,6 @@ func (l *MemoryLimiter) Allow(_ context.Context, key string) error {
 	return nil
 }
 
-// budgetFor returns the budget for the longest configured prefix matching key.
-func (l *MemoryLimiter) budgetFor(key string) Budget {
-	best := l.fallback
-	bestLen := -1
-	for prefix, b := range l.budgets {
-		if len(prefix) > bestLen && len(key) >= len(prefix) && key[:len(prefix)] == prefix {
-			best, bestLen = b, len(prefix)
-		}
-	}
-	return best
-}
-
 // evictIfNeededLocked drops tracked keys once the cap is reached. Buckets that
 // have fully refilled carry no information, so they go first; if that is not
 // enough, the least recently touched entries go too.
@@ -161,7 +185,7 @@ func (l *MemoryLimiter) evictIfNeededLocked() {
 
 	now := l.now()
 	for key, bkt := range l.buckets {
-		b := l.budgetFor(key)
+		b := l.budgets.For(key)
 		if bkt.tokens+now.Sub(bkt.last).Seconds()/b.Interval.Seconds() >= float64(b.Burst) {
 			delete(l.buckets, key)
 		}

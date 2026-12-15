@@ -279,7 +279,7 @@ func TestIPBucketIsCheckedBeforeTheAccountBucket(t *testing.T) {
 // TestDefaultRegisterBudgetIsTheTokenIPBudget pins the default budget for
 // Register's IP bucket. NewMemoryLimiter's doc comment says why it is this one.
 func TestDefaultRegisterBudgetIsTheTokenIPBudget(t *testing.T) {
-	if got := NewMemoryLimiter().budgetFor("register:ip:203.0.113.9"); got != budgetTokenIP {
+	if got := NewMemoryLimiter().budgets.For("register:ip:203.0.113.9"); got != budgetTokenIP {
 		t.Errorf("default register:ip: budget = %+v, want %+v", got, budgetTokenIP)
 	}
 }
@@ -355,5 +355,32 @@ func TestMemoryLimiterLongestPrefixWins(t *testing.T) {
 	}
 	if err := l.Allow(ctx, "password:ip:203.0.113.1"); !errors.Is(err, ErrRateLimited) {
 		t.Error("expected the longer-prefix budget to be exhausted after 3")
+	}
+}
+
+func TestDefaultBudgets(t *testing.T) {
+	d := DefaultBudgets()
+	cases := map[string]Budget{
+		"password:ip:1.2.3.4": {20, 5 * time.Second},
+		"password:a@b.c":      {10, 30 * time.Second},
+		"totp:x":              {10, 30 * time.Second},
+		"reset:ip:x":          {15, 20 * time.Second},
+		"mailrequest:x":       {10, 30 * time.Second},
+	}
+	for key, want := range cases {
+		if got := d.For(key); got != want {
+			t.Errorf("For(%q) = %+v, want %+v", key, got, want)
+		}
+	}
+}
+
+func TestBudgetsWithCopies(t *testing.T) {
+	d := DefaultBudgets()
+	e := d.With("x:", Budget{1, time.Second})
+	if got := e.For("x:1"); got != (Budget{1, time.Second}) {
+		t.Errorf("e.For = %+v", got)
+	}
+	if got := d.For("x:1"); got != (Budget{10, 30 * time.Second}) {
+		t.Errorf("d.For = %+v, With changed the original", got)
 	}
 }

@@ -7,6 +7,14 @@ does and does not promise.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-15
+
+### Added
+
+- `Budgets`, `DefaultBudgets`, `Budgets.For` and `Budgets.With` export the
+  default rate-limit budgets, so another `Limiter` (such as one backed by a
+  database) can enforce the same limits as `MemoryLimiter`.
+
 ## [0.7.0] - 2026-10-20
 
 ### BREAKING CHANGES
